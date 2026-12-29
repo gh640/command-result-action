@@ -15,6 +15,7 @@ for (const entrypoint of ['lib/main.js', 'dist/index.js']) {
       const result = cp.spawnSync(process.execPath, [entrypoint], {
         env: { ...process.env, INPUT_CWD: '', ...inputs },
         encoding: 'utf8',
+        timeout: 10_000,
       })
       if (result.error) throw result.error
       return {
