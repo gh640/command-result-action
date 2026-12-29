@@ -1,200 +1,178 @@
-import * as cp from 'child_process'
-import * as fs from 'fs'
-import * as path from 'path'
-import * as process from 'process'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import { EOL, tmpdir } from 'node:os'
+import * as path from 'node:path'
+import { describe, test } from 'node:test'
 
-import {afterAll, beforeAll, describe, expect, test} from '@jest/globals'
-
-const outDirParent = path.join(__dirname, 'test')
-const outDirPrefix = path.join(outDirParent, 'out-')
-
-type CommandResult = {
-  exitCode: number
-  stdout: string
-  stderr: string
-}
-type execMainType = {
-  (env: NodeJS.ProcessEnv, entrypoint: string): Promise<CommandResult>
-}
-const execMain: execMainType = async (env, entrypoint) => {
-  const np = process.execPath
-  const ip = path.join(__dirname, '..', entrypoint)
-
-  let stdout = ''
-  let stderr = ''
-
-  const child: cp.ChildProcess = cp.spawn(np, [ip], {env})
-
-  child.stdout?.on('data', data => {
-    stdout += data.toString()
-  })
-
-  child.stderr?.on('data', data => {
-    stderr += data.toString()
-  })
-
-  const exitCode: number = await new Promise((resolve, reject) => {
-    child.on('close', resolve)
-    child.on('error', reject)
-  })
-
-  return {exitCode, stdout, stderr}
-}
-
-type prepareEnvType = {
-  (vars: {[key: string]: string}): NodeJS.ProcessEnv
-}
-const prepareEnv: prepareEnvType = vars => {
-  return {
-    ...process.env,
-    ...vars
+// The last newline before a delimiter belongs to the file protocol.
+// Preserve all other newlines, including a command's trailing newline.
+function parseOutputs(content: string) {
+  const outputs: Record<string, string> = {}
+  const lines = content.split(EOL)
+  assert.equal(lines.pop(), '')
+  for (let i = 0; i < lines.length; i++) {
+    const header = /^(\w+)<<(.+)$/.exec(lines[i])
+    assert.ok(header, 'Expected a multiline output header')
+    const [, key, delimiter] = header
+    assert.ok(!Object.hasOwn(outputs, key), `Duplicate output: ${key}`)
+    const end = lines.indexOf(delimiter, i + 1)
+    assert.ok(end > i + 1, `Missing value or delimiter for ${key}`)
+    outputs[key] = lines.slice(i + 1, end).join(EOL)
+    i = end
   }
+  return outputs
 }
 
-describe.each(['lib/main.js', 'dist/index.js'])('%s', entrypoint => {
-  const runMain = (env: NodeJS.ProcessEnv): Promise<CommandResult> =>
-    execMain(env, entrypoint)
-  beforeAll(() => {
-    if (!fs.existsSync(outDirParent)) {
-      fs.mkdirSync(outDirParent)
+const node = `"${process.execPath}"`
+
+for (const entrypoint of ['lib/main.js', 'dist/index.js']) {
+  describe(entrypoint, () => {
+    function runMain(command: string, cwd = '', expectedStatus = 0) {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'command-result-'))
+      try {
+        const file = path.join(dir, 'output')
+        fs.writeFileSync(file, '')
+        const result = spawnSync(process.execPath, [entrypoint], {
+          env: {
+            ...process.env,
+            INPUT_COMMAND: command,
+            INPUT_CWD: cwd,
+            GITHUB_OUTPUT: file,
+          },
+          encoding: 'utf8',
+          timeout: 10_000,
+        })
+        if (result.error) throw result.error
+        assert.equal(result.status, expectedStatus, result.stderr)
+        const content = fs.readFileSync(file, 'utf8')
+        if (expectedStatus !== 0) assert.equal(content, '')
+        return {
+          stdout: result.stdout,
+          stderr: result.stderr,
+          outputs: parseOutputs(content),
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true })
+      }
     }
-  })
 
-  afterAll(() => {
-    fs.rmSync(outDirParent, {recursive: true})
-  })
-
-  test('properly handles single-line stdout', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {stdout} = await runMain(
-      prepareEnv({
-        INPUT_COMMAND: 'echo "Hello world"',
-        GITHUB_OUTPUT: outFile
+    test('properly handles single-line stdout', () => {
+      const { stdout, outputs } = runMain('echo "Hello world"')
+      assert.ok(stdout.includes('Starting command.'))
+      assert.ok(stdout.includes('echo Hello world\nHello world'))
+      assert.ok(stdout.includes('Finished command.'))
+      assert.deepEqual(outputs, {
+        exitCode: '0',
+        stdout: 'Hello world\n',
+        stderr: '',
       })
-    )
-    const outFileContent = readOutFile()
+    })
 
-    expect(stdout).toContain('Starting command.')
-    expect(stdout).toContain('echo Hello world\nHello world')
-    expect(stdout).toContain('Finished command.')
-
-    // `[\w-]` matches the delimtier.
-    expect(outFileContent).toMatch(/exitCode<<[\w-]+\n0\n/)
-    expect(outFileContent).toMatch(/stdout<<[\w-]+\nHello world\n/)
-    expect(outFileContent).toMatch(/stderr<<[\w-]+\n\n/)
-  })
-
-  test('properly handles multi-line stdout', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {stdout} = await runMain(
-      prepareEnv({
-        INPUT_COMMAND: 'echo "Hello\nworld"',
-        GITHUB_OUTPUT: outFile
+    test('properly handles multi-line stdout', () => {
+      const { outputs } = runMain('echo "Hello\nworld"')
+      assert.deepEqual(outputs, {
+        exitCode: '0',
+        stdout: 'Hello\nworld\n',
+        stderr: '',
       })
-    )
-    const outFileContent = readOutFile()
+    })
 
-    // `[\w-]` matches the delimtier.
-    expect(outFileContent).toMatch(/exitCode<<[\w-]+\n0\n/)
-    expect(outFileContent).toMatch(/stdout<<[\w-]+\nHello\nworld\n/)
-    expect(outFileContent).toMatch(/stderr<<[\w-]+\n\n/)
-  })
-
-  test('works with option `cwd`', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {stdout} = await runMain(
-      prepareEnv({
-        INPUT_COMMAND: 'ls',
-        INPUT_CWD: './lib',
-        GITHUB_OUTPUT: outFile
+    test('works with option `cwd`', () => {
+      const { outputs } = runMain('pwd', './lib')
+      assert.deepEqual(outputs, {
+        exitCode: '0',
+        stdout: path.resolve('lib') + '\n',
+        stderr: '',
       })
-    )
-    const outFileContent = readOutFile()
+    })
 
-    // `[\w-]` matches the delimtier.
-    expect(outFileContent).toMatch(/exitCode<<[\w-]+\n0\n/)
-    expect(outFileContent).toMatch(/stdout<<[\w-]+\nmain\.js\n/)
-    expect(outFileContent).toMatch(/stderr<<[\w-]+\n\n/)
-  })
-
-  test('properly captures stderr', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {exitCode, stdout, stderr} = await runMain(
-      prepareEnv({
-        INPUT_COMMAND: 'ls /unkown/path/',
-        GITHUB_OUTPUT: outFile
+    test('properly captures stderr', () => {
+      const { outputs } = runMain(
+        `${node} -e "process.stderr.write('warning')"`,
+      )
+      assert.deepEqual(outputs, {
+        exitCode: '0',
+        stdout: '',
+        stderr: 'warning',
       })
-    )
-    const outFileContent = readOutFile()
+    })
 
-    expect(exitCode).toEqual(0)
-    expect(stdout).toContain('ls /unkown/path/')
+    test('reports a failed ls command without failing the action', () => {
+      const { stdout, outputs } = runMain('ls /unkown/path/')
+      assert.ok(stdout.includes('ls /unkown/path/'))
+      assert.match(outputs.exitCode, /^[12]$/)
+      assert.equal(outputs.stdout, '')
+      assert.match(outputs.stderr, /^.*No such file or directory\n$/)
+    })
 
-    // `[\w-]` matches the delimtier.
-    // The `exitCode` can be 1 or 2 depending on the environment.
-    expect(outFileContent).toMatch(/exitCode<<[\w-]+\n[12]\n/)
-    expect(outFileContent).toMatch(/stdout<<[\w-]+\n\n/)
-    expect(outFileContent).toMatch(
-      /stderr<<[\w-]+\n.*No such file or directory\n/
-    )
-  })
+    test('fails with unknown command', () => {
+      const { stdout, stderr } = runMain('unknown', '', 1)
+      assert.ok(stdout.includes('Unable to locate executable file: unknown.'))
+      assert.ok(
+        stderr.includes('Error: Unable to locate executable file: unknown.'),
+      )
+    })
 
-  test('fails with unknown command', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {exitCode, stdout, stderr} = await runMain(
-      prepareEnv({
-        INPUT_COMMAND: 'unknown',
-        GITHUB_OUTPUT: outFile
+    test('captures both streams without failing on a nonzero command exit code', () => {
+      const { outputs } = runMain(
+        `${node} -e "process.stdout.write('out'); process.stderr.write('err'); process.exitCode = 7"`,
+      )
+      assert.deepEqual(outputs, { exitCode: '7', stdout: 'out', stderr: 'err' })
+    })
+
+    test('fails when the required command is empty', () => {
+      const { stderr } = runMain('', '', 1)
+      assert.match(stderr, /Input required and not supplied: command/)
+    })
+
+    test('preserves multiline stderr', () => {
+      const { outputs } = runMain(
+        `${node} -e "console.error('one'); console.error('two')"`,
+      )
+      assert.deepEqual(outputs, {
+        exitCode: '0',
+        stdout: '',
+        stderr: 'one\ntwo\n',
       })
-    )
-    const outFileContent = readOutFile()
+    })
 
-    expect(exitCode).toEqual(1)
-    expect(stdout).toContain('Unable to locate executable file: unknown.')
-    expect(stderr).toContain(
-      'Error: Unable to locate executable file: unknown.'
-    )
-    expect(outFileContent).toEqual('')
-  })
-
-  test('captures both streams and preserves a nonzero command exit code', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {exitCode} = await runMain(
-      prepareEnv({
-        INPUT_COMMAND: `"${process.execPath}" -e "process.stdout.write('out'); process.stderr.write('err'); process.exit(7)"`,
-        GITHUB_OUTPUT: outFile
+    test('preserves UTF-8 on both streams', () => {
+      const { outputs } = runMain(
+        `${node} -e "process.stdout.write('日本語🌸'); process.stderr.write('警告⚠️')"`,
+      )
+      assert.deepEqual(outputs, {
+        exitCode: '0',
+        stdout: '日本語🌸',
+        stderr: '警告⚠️',
       })
-    )
+    })
 
-    // A failed command is reported as an output; it does not fail the Action.
-    expect(exitCode).toEqual(0)
-    expect(readOutFile()).toMatch(/exitCode<<[\w-]+\n7\n/)
-    expect(readOutFile()).toMatch(/stdout<<[\w-]+\nout\n/)
-    expect(readOutFile()).toMatch(/stderr<<[\w-]+\nerr\n/)
+    test('preserves spaces, blank lines and trailing newlines', () => {
+      const { outputs } = runMain(
+        `${node} -e "console.log('  first  '); console.log(); console.log(' last  '); console.log()"`,
+      )
+      assert.deepEqual(outputs, {
+        exitCode: '0',
+        stdout: '  first  \n\n last  \n\n',
+        stderr: '',
+      })
+    })
+
+    test('fails when cwd does not exist', () => {
+      const { stderr } = runMain('pwd', './missing-directory', 1)
+      assert.match(stderr, /cwd: .*missing-directory does not exist/)
+    })
+
+    test('passes quoted arguments containing spaces as separate values', () => {
+      const { outputs } = runMain(
+        `${node} -e "process.stdout.write(JSON.stringify(process.argv.slice(1)))" "one two" "three four"`,
+      )
+      assert.deepEqual(outputs, {
+        exitCode: '0',
+        stdout: '["one two","three four"]',
+        stderr: '',
+      })
+    })
   })
-
-  test('fails when the required command is empty', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {exitCode} = await runMain(
-      prepareEnv({INPUT_COMMAND: '', GITHUB_OUTPUT: outFile})
-    )
-
-    expect(exitCode).toEqual(1)
-    expect(readOutFile()).toEqual('')
-  })
-})
-
-/**
- * Helper: prepare a temporary file.
- */
-function tempFile(): [string, () => string] {
-  const directory = fs.mkdtempSync(outDirPrefix)
-  const file = path.join(directory, 'out')
-  fs.appendFileSync(file, '', {encoding: 'utf8'})
-
-  function read(): string {
-    return fs.readFileSync(file, {encoding: 'utf8'})
-  }
-
-  return [file, read]
 }
