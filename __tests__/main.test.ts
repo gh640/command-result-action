@@ -3,186 +3,147 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as process from 'process'
 
-import {afterAll, beforeAll, describe, expect, test} from '@jest/globals'
+import assert from 'node:assert/strict'
+import { after, before, describe, test } from 'node:test'
 
-const outDirParent = path.join(__dirname, 'test')
+const outDirParent = path.join(import.meta.dirname, 'test')
 const outDirPrefix = path.join(outDirParent, 'out-')
 
-type CommandResult = {
-  exitCode: number
-  stdout: string
-  stderr: string
-}
-type execMainType = {
-  (env: NodeJS.ProcessEnv, entrypoint: string): Promise<CommandResult>
-}
-const execMain: execMainType = async (env, entrypoint) => {
-  const np = process.execPath
-  const ip = path.join(__dirname, '..', entrypoint)
-
-  let stdout = ''
-  let stderr = ''
-
-  const child: cp.ChildProcess = cp.spawn(np, [ip], {env})
-
-  child.stdout?.on('data', data => {
-    stdout += data.toString()
-  })
-
-  child.stderr?.on('data', data => {
-    stderr += data.toString()
-  })
-
-  const exitCode: number = await new Promise((resolve, reject) => {
-    child.on('close', resolve)
-    child.on('error', reject)
-  })
-
-  return {exitCode, stdout, stderr}
-}
-
-type prepareEnvType = {
-  (vars: {[key: string]: string}): NodeJS.ProcessEnv
-}
-const prepareEnv: prepareEnvType = vars => {
-  return {
-    ...process.env,
-    ...vars
-  }
-}
-
-describe.each(['lib/main.js', 'dist/index.js'])('%s', entrypoint => {
-  const runMain = (env: NodeJS.ProcessEnv): Promise<CommandResult> =>
-    execMain(env, entrypoint)
-  beforeAll(() => {
-    if (!fs.existsSync(outDirParent)) {
-      fs.mkdirSync(outDirParent)
+for (const entrypoint of ['lib/main.js', 'dist/index.js']) {
+  describe(entrypoint, () => {
+    function runMain(inputs: NodeJS.ProcessEnv) {
+      const result = cp.spawnSync(process.execPath, [entrypoint], {
+        env: { ...process.env, INPUT_CWD: '', ...inputs },
+        encoding: 'utf8',
+      })
+      if (result.error) throw result.error
+      return {
+        exitCode: result.status,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      }
     }
-  })
 
-  afterAll(() => {
-    fs.rmSync(outDirParent, {recursive: true})
-  })
+    before(() => {
+      if (!fs.existsSync(outDirParent)) {
+        fs.mkdirSync(outDirParent)
+      }
+    })
 
-  test('properly handles single-line stdout', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {stdout} = await runMain(
-      prepareEnv({
+    after(() => {
+      fs.rmSync(outDirParent, { recursive: true })
+    })
+
+    test('properly handles single-line stdout', () => {
+      const [outFile, readOutFile] = tempFile()
+      const { stdout } = runMain({
         INPUT_COMMAND: 'echo "Hello world"',
-        GITHUB_OUTPUT: outFile
+        GITHUB_OUTPUT: outFile,
       })
-    )
-    const outFileContent = readOutFile()
+      const outFileContent = readOutFile()
 
-    expect(stdout).toContain('Starting command.')
-    expect(stdout).toContain('echo Hello world\nHello world')
-    expect(stdout).toContain('Finished command.')
+      assert.ok(stdout.includes('Starting command.'))
+      assert.ok(stdout.includes('echo Hello world\nHello world'))
+      assert.ok(stdout.includes('Finished command.'))
 
-    // `[\w-]` matches the delimtier.
-    expect(outFileContent).toMatch(/exitCode<<[\w-]+\n0\n/)
-    expect(outFileContent).toMatch(/stdout<<[\w-]+\nHello world\n/)
-    expect(outFileContent).toMatch(/stderr<<[\w-]+\n\n/)
-  })
+      // `[\w-]` matches the delimiter.
+      assert.match(outFileContent, /exitCode<<[\w-]+\n0\n/)
+      assert.match(outFileContent, /stdout<<[\w-]+\nHello world\n/)
+      assert.match(outFileContent, /stderr<<[\w-]+\n\n/)
+    })
 
-  test('properly handles multi-line stdout', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {stdout} = await runMain(
-      prepareEnv({
+    test('properly handles multi-line stdout', () => {
+      const [outFile, readOutFile] = tempFile()
+      runMain({
         INPUT_COMMAND: 'echo "Hello\nworld"',
-        GITHUB_OUTPUT: outFile
+        GITHUB_OUTPUT: outFile,
       })
-    )
-    const outFileContent = readOutFile()
+      const outFileContent = readOutFile()
 
-    // `[\w-]` matches the delimtier.
-    expect(outFileContent).toMatch(/exitCode<<[\w-]+\n0\n/)
-    expect(outFileContent).toMatch(/stdout<<[\w-]+\nHello\nworld\n/)
-    expect(outFileContent).toMatch(/stderr<<[\w-]+\n\n/)
-  })
+      // `[\w-]` matches the delimiter.
+      assert.match(outFileContent, /exitCode<<[\w-]+\n0\n/)
+      assert.match(outFileContent, /stdout<<[\w-]+\nHello\nworld\n/)
+      assert.match(outFileContent, /stderr<<[\w-]+\n\n/)
+    })
 
-  test('works with option `cwd`', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {stdout} = await runMain(
-      prepareEnv({
+    test('works with option `cwd`', () => {
+      const [outFile, readOutFile] = tempFile()
+      runMain({
         INPUT_COMMAND: 'ls',
         INPUT_CWD: './lib',
-        GITHUB_OUTPUT: outFile
+        GITHUB_OUTPUT: outFile,
       })
-    )
-    const outFileContent = readOutFile()
+      const outFileContent = readOutFile()
 
-    // `[\w-]` matches the delimtier.
-    expect(outFileContent).toMatch(/exitCode<<[\w-]+\n0\n/)
-    expect(outFileContent).toMatch(/stdout<<[\w-]+\nmain\.js\n/)
-    expect(outFileContent).toMatch(/stderr<<[\w-]+\n\n/)
-  })
+      // `[\w-]` matches the delimiter.
+      assert.match(outFileContent, /exitCode<<[\w-]+\n0\n/)
+      assert.match(outFileContent, /stdout<<[\w-]+\nmain\.js\n/)
+      assert.match(outFileContent, /stderr<<[\w-]+\n\n/)
+    })
 
-  test('properly captures stderr', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {exitCode, stdout, stderr} = await runMain(
-      prepareEnv({
+    test('properly captures stderr', () => {
+      const [outFile, readOutFile] = tempFile()
+      const { exitCode, stdout } = runMain({
         INPUT_COMMAND: 'ls /unkown/path/',
-        GITHUB_OUTPUT: outFile
+        GITHUB_OUTPUT: outFile,
       })
-    )
-    const outFileContent = readOutFile()
+      const outFileContent = readOutFile()
 
-    expect(exitCode).toEqual(0)
-    expect(stdout).toContain('ls /unkown/path/')
+      assert.equal(exitCode, 0)
+      assert.ok(stdout.includes('ls /unkown/path/'))
 
-    // `[\w-]` matches the delimtier.
-    // The `exitCode` can be 1 or 2 depending on the environment.
-    expect(outFileContent).toMatch(/exitCode<<[\w-]+\n[12]\n/)
-    expect(outFileContent).toMatch(/stdout<<[\w-]+\n\n/)
-    expect(outFileContent).toMatch(
-      /stderr<<[\w-]+\n.*No such file or directory\n/
-    )
-  })
+      // `[\w-]` matches the delimiter.
+      // The `exitCode` can be 1 or 2 depending on the environment.
+      assert.match(outFileContent, /exitCode<<[\w-]+\n[12]\n/)
+      assert.match(outFileContent, /stdout<<[\w-]+\n\n/)
+      assert.match(
+        outFileContent,
+        /stderr<<[\w-]+\n.*No such file or directory\n/,
+      )
+    })
 
-  test('fails with unknown command', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {exitCode, stdout, stderr} = await runMain(
-      prepareEnv({
+    test('fails with unknown command', () => {
+      const [outFile, readOutFile] = tempFile()
+      const { exitCode, stdout, stderr } = runMain({
         INPUT_COMMAND: 'unknown',
-        GITHUB_OUTPUT: outFile
+        GITHUB_OUTPUT: outFile,
       })
-    )
-    const outFileContent = readOutFile()
+      const outFileContent = readOutFile()
 
-    expect(exitCode).toEqual(1)
-    expect(stdout).toContain('Unable to locate executable file: unknown.')
-    expect(stderr).toContain(
-      'Error: Unable to locate executable file: unknown.'
-    )
-    expect(outFileContent).toEqual('')
-  })
+      assert.equal(exitCode, 1)
+      assert.ok(stdout.includes('Unable to locate executable file: unknown.'))
+      assert.ok(
+        stderr.includes('Error: Unable to locate executable file: unknown.'),
+      )
+      assert.equal(outFileContent, '')
+    })
 
-  test('captures both streams and preserves a nonzero command exit code', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {exitCode} = await runMain(
-      prepareEnv({
+    test('captures both streams and preserves a nonzero command exit code', () => {
+      const [outFile, readOutFile] = tempFile()
+      const { exitCode } = runMain({
         INPUT_COMMAND: `"${process.execPath}" -e "process.stdout.write('out'); process.stderr.write('err'); process.exit(7)"`,
-        GITHUB_OUTPUT: outFile
+        GITHUB_OUTPUT: outFile,
       })
-    )
 
-    // A failed command is reported as an output; it does not fail the Action.
-    expect(exitCode).toEqual(0)
-    expect(readOutFile()).toMatch(/exitCode<<[\w-]+\n7\n/)
-    expect(readOutFile()).toMatch(/stdout<<[\w-]+\nout\n/)
-    expect(readOutFile()).toMatch(/stderr<<[\w-]+\nerr\n/)
+      // A failed command is reported as an output; it does not fail the Action.
+      assert.equal(exitCode, 0)
+      assert.match(readOutFile(), /exitCode<<[\w-]+\n7\n/)
+      assert.match(readOutFile(), /stdout<<[\w-]+\nout\n/)
+      assert.match(readOutFile(), /stderr<<[\w-]+\nerr\n/)
+    })
+
+    test('fails when the required command is empty', () => {
+      const [outFile, readOutFile] = tempFile()
+      const { exitCode } = runMain({
+        INPUT_COMMAND: '',
+        GITHUB_OUTPUT: outFile,
+      })
+
+      assert.equal(exitCode, 1)
+      assert.equal(readOutFile(), '')
+    })
   })
-
-  test('fails when the required command is empty', async () => {
-    const [outFile, readOutFile] = tempFile()
-    const {exitCode} = await runMain(
-      prepareEnv({INPUT_COMMAND: '', GITHUB_OUTPUT: outFile})
-    )
-
-    expect(exitCode).toEqual(1)
-    expect(readOutFile()).toEqual('')
-  })
-})
+}
 
 /**
  * Helper: prepare a temporary file.
@@ -190,10 +151,10 @@ describe.each(['lib/main.js', 'dist/index.js'])('%s', entrypoint => {
 function tempFile(): [string, () => string] {
   const directory = fs.mkdtempSync(outDirPrefix)
   const file = path.join(directory, 'out')
-  fs.appendFileSync(file, '', {encoding: 'utf8'})
+  fs.appendFileSync(file, '', { encoding: 'utf8' })
 
   function read(): string {
-    return fs.readFileSync(file, {encoding: 'utf8'})
+    return fs.readFileSync(file, { encoding: 'utf8' })
   }
 
   return [file, read]
