@@ -31,7 +31,11 @@ jobs:
         with:
           command: pwd
           cwd: ../
-      - run: |
+      - name: Verify and summarize working directory outputs
+        run: |
+          [[ "$CRA_EXIT_CODE" == 0 ]]
+          [[ "$CRA_STDOUT" == "$GITHUB_WORKSPACE"$'\n' ]]
+          [[ -z "$CRA_STDERR" ]]
           {
             echo '`exitCode`:'
             echo ''
@@ -55,7 +59,11 @@ jobs:
           CRA_EXIT_CODE: ${{ steps.cra_1.outputs.exitCode }}
           CRA_STDOUT: ${{ steps.cra_1.outputs.stdout }}
           CRA_STDERR: ${{ steps.cra_1.outputs.stderr }}
-      - run: |
+      - name: Verify and summarize parent directory outputs
+        run: |
+          [[ "$CRA_EXIT_CODE" == 0 ]]
+          [[ "$CRA_STDOUT" == "${GITHUB_WORKSPACE%/*}"$'\n' ]]
+          [[ -z "$CRA_STDERR" ]]
           {
             echo '`exitCode`:'
             echo ''
@@ -79,3 +87,17 @@ jobs:
           CRA_EXIT_CODE: ${{ steps.cra_2.outputs.exitCode }}
           CRA_STDOUT: ${{ steps.cra_2.outputs.stdout }}
           CRA_STDERR: ${{ steps.cra_2.outputs.stderr }}
+      - uses: ./
+        id: nonzero
+        with:
+          command: >-
+            node -e "console.log('日本語🌸'); console.log('second'); console.error('warning'); process.exitCode = 7"
+      - name: Verify both streams after a nonzero exit
+        env:
+          CRA_EXIT_CODE: ${{ steps.nonzero.outputs.exitCode }}
+          CRA_STDOUT: ${{ steps.nonzero.outputs.stdout }}
+          CRA_STDERR: ${{ steps.nonzero.outputs.stderr }}
+        run: |
+          [[ "$CRA_EXIT_CODE" == 7 ]]
+          [[ "$CRA_STDOUT" == $'日本語🌸\nsecond\n' ]]
+          [[ "$CRA_STDERR" == $'warning\n' ]]
